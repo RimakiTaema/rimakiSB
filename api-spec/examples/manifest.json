@@ -1,0 +1,7 @@
+{
+  "rimakisb": true,
+  "provider": "rimakisb",
+  "name": "Example Sounds",
+  "version": "1.0",
+  "sounds": "/rimakisb/sounds.json"
+}

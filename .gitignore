@@ -1,0 +1,16 @@
+# Hotwire MCP writes per-machine connection metadata here.
+.mcp.json
+
+# Gradle / build output
+.gradle/
+build/
+out/
+bin/
+
+# Minecraft dev run directory (world saves, mods, caches, logs)
+run/
+
+# macOS / Python
+.DS_Store
+__pycache__/
+*.pyc
