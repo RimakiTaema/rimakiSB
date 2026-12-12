@@ -1,0 +1,23 @@
+{
+  "sounds": [
+    {
+      "title": "Rainy Window Lofi",
+      "uploader": "Example Sounds",
+      "duration": 187,
+      "url": "/files/rainy-window.mp3"
+    },
+    {
+      "title": "Sunny Drive Beat",
+      "uploader": "Example Sounds",
+      "duration": "3:05",
+      "url": "/files/sunny-drive.mp3"
+    },
+    {
+      "title": "Night Mall Jazz",
+      "uploader": "Example Sounds",
+      "duration": 214,
+      "url": "https://sounds.example.com/files/night-mall.ogg",
+      "thumbnail": "https://sounds.example.com/thumbs/night-mall.jpg"
+    }
+  ]
+}
