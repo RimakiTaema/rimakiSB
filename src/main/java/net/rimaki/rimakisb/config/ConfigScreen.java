@@ -143,6 +143,7 @@ public final class ConfigScreen extends Screen {
         section(g, "PLAYBACK", right, top + 63, panelW / 2 - 20);
         drawToggle(g, "Play sounds locally", config.playLocally, right, top + 81);
         drawToggle(g, "Send to voice chat", config.pushToVoiceChat, right, top + 99);
+        drawToggle(g, "Show HUD now playing", config.showHudPlayer, right, top + 117);
         if (backendOpen) drawBackendPopup(g, mx, my);
     }
 
@@ -314,6 +315,7 @@ public final class ConfigScreen extends Screen {
                 if (hit(mx, my, right, top + 16, panelW / 2 - 20, 20)) { backendOpen = true; return true; }
                 if (hit(mx, my, right, top + 81, panelW / 2 - 20, 16)) { config.playLocally = !config.playLocally; ConfigManager.saveImmediate(); return true; }
                 if (hit(mx, my, right, top + 99, panelW / 2 - 20, 16)) { config.pushToVoiceChat = !config.pushToVoiceChat; ConfigManager.saveImmediate(); return true; }
+                if (hit(mx, my, right, top + 117, panelW / 2 - 20, 16)) { config.showHudPlayer = !config.showHudPlayer; ConfigManager.saveImmediate(); return true; }
             } else if (tab == Tab.LIBRARY) {
                 if (hit(mx, my, panelX + panelW - 146, panelY + 78, 62, 22)) { chooseSoundFolder(); return true; }
                 if (hit(mx, my, panelX + panelW - 78, panelY + 78, 66, 22)) { openSoundFolder(); return true; }

@@ -12,6 +12,7 @@ import net.rimaki.rimakisb.config.ConfigManager;
 import net.rimaki.rimakisb.config.ConfigScreen;
 import net.rimaki.rimakisb.config.SoundSettings;
 import net.rimaki.rimakisb.gui.components.SearchBar;
+import net.rimaki.rimakisb.sound.PlaybackManager;
 import net.rimaki.rimakisb.sound.SoundEntry;
 import net.rimaki.rimakisb.sound.SoundRegistry;
 import net.rimaki.rimakisb.sound.SoundPlayer;
@@ -53,11 +54,7 @@ public final class SoundboardScreen extends Screen {
     // Forced effective 3x UI scale; the panel expands into spare GUI space instead of scaling up further.
     private float uiScale = 1f, offX, offY;
     private int panelW = 440, panelH = 238, inX = 33, inRight = 447, availW = 480, availH = 270, playerY = 193;
-    // Playback transport + queue (Player Bar / Queue drawer). Static so the controls survive closing and reopening the screen (playback continues in SoundPlayer while away).
-    private static String currentId;
-    private static float seekBase;
-    private static boolean currentWasPlaying, loopEnabled, queueOpen;
-    private static final List<String> playQueue = new ArrayList<>();
+    private boolean playbackOptionsOpen;
     private int queueDragIndex = -1, queueDragFrom = -1;
     private double queueDragMouseY;
 
@@ -101,10 +98,11 @@ public final class SoundboardScreen extends Screen {
             search.setWidth(Math.max(60, inRight - inX - 112 - 44));
         }
         int totalW = inRight - inX;
-        int gridArea = totalW - 8 - (queueOpen ? 180 : 0);
+        boolean qOpen = PlaybackManager.isQueueOpen();
+        int gridArea = totalW - 8 - (qOpen ? 180 : 0);
         int fits = Math.max(1, (gridArea + 8) / 138);
         int wanted = Math.max(1, Math.min(10, ConfigManager.get().guiColumns));
-        columns = queueOpen ? Math.max(2, Math.min(wanted, fits)) : Math.min(wanted, fits);
+        columns = qOpen ? Math.max(2, Math.min(wanted, fits)) : Math.min(wanted, fits);
         columns = Math.max(1, columns);
         gridW = gridArea;
         cardW = Math.max(60, (gridW - (columns - 1) * 8) / columns);
@@ -112,7 +110,7 @@ public final class SoundboardScreen extends Screen {
     }
 
     private boolean showPlayerBar() {
-        return currentId != null;
+        return PlaybackManager.hasCurrent();
     }
     // Footer row (Vol / Queue / Reload / Stop All) always stays visible, with the player/control bar under it while a sound is loaded.
     private int footerY() {
@@ -209,6 +207,7 @@ public final class SoundboardScreen extends Screen {
         drawContent(g, dmx, dmy);
         drawFooter(g, dmx, dmy);
         if (showPlayerBar()) drawPlayerBar(g, dmx, dmy);
+        if (playbackOptionsOpen && showPlayerBar()) drawPlaybackOptions(g, dmx, dmy);
         renderContext(g, dmx, dmy);
         renderDialogs(g, dmx, dmy);
         renderTour(g, dmx, dmy);
@@ -269,7 +268,7 @@ public final class SoundboardScreen extends Screen {
         int gridBottom = CONTENT_Y + contentH();
         List<SoundEntry> list = sounds();
         SoundEntry hovered = null;
-        if (queueOpen) drawQueueDrawer(g, mx, my);
+        if (PlaybackManager.isQueueOpen()) drawQueueDrawer(g, mx, my);
         if (list.isEmpty()) {
             int c240 = (inX + inRight) / 2;
             boolean trulyEmpty = SoundRegistry.getAllSounds().isEmpty();
@@ -329,13 +328,14 @@ public final class SoundboardScreen extends Screen {
     }
 
     private SoundEntry drawCard(GuiGraphicsExtractor g, SoundEntry e, int x, int y, int mx, int my) {
+        String curId = PlaybackManager.getCurrentId();
         boolean failed = e.loadError != null || SoundRegistry.getPcm(e.id) == null;
         boolean playing = SoundPlayer.getInstance().isPlaying(e.id) && !SoundPlayer.getInstance().isPaused(e.id);
-        boolean pausedHere = e.id.equals(currentId) && SoundPlayer.getInstance().isPaused(e.id);
+        boolean pausedHere = e.id.equals(curId) && SoundPlayer.getInstance().isPaused(e.id);
         boolean hover = inside(mx, my, x, y, cardW, 40);
         g.fill(x, y, x + cardW, y + 40, hover ? HOVER : CARD);
         g.outline(x, y, cardW, 40, failed ? DANGER : (hover ? BORDER_STRONG : BORDER));
-        if ((playing || pausedHere || e.id.equals(currentId)) && !failed) g.fill(x, y, x + 2, y + 40, BLUE);
+        if ((playing || pausedHere || e.id.equals(curId)) && !failed) g.fill(x, y, x + 2, y + 40, BLUE);
         int nameColor = failed ? DANGER : TEXT;
         g.text(font, clip(e.name, cardW - 24), x + 8, y + 5, nameColor);
         boolean favorite = ConfigManager.get().getOrCreateSoundSettings(e.id).favorite;
@@ -345,7 +345,7 @@ public final class SoundboardScreen extends Screen {
             g.text(font, "★", x + cardW - 14, y + 4, GOLD);
         }
         int soundHotkey = HotkeyRegistry.getHotkey(e.id);
-        if (e.id.equals(currentId) && !failed) {
+        if (e.id.equals(curId) && !failed) {
             drawEq(g, x + 8, y + 23, playing);
         } else if (soundHotkey >= 0 && !failed) {
             String badge = InputConstants.Type.KEYSYM.getOrCreate(soundHotkey).getDisplayName().getString();
@@ -386,7 +386,7 @@ public final class SoundboardScreen extends Screen {
         button(g, stopX, fy + 2, 56, 24, "Stop All", mx, my);
         {
             int qx = reloadX - 8 - 62;
-            button(g, qx, fy + 2, 62, 24, "Queue (" + playQueue.size() + ")", mx, my, queueOpen);
+            button(g, qx, fy + 2, 62, 24, "Queue (" + PlaybackManager.getQueueSize() + ")", mx, my, PlaybackManager.isQueueOpen());
         }
     }
 
@@ -407,6 +407,7 @@ public final class SoundboardScreen extends Screen {
             case "loop" -> drawRepeatIcon(g, cx, cy, color);
             case "stop" -> drawStopIcon(g, cx, cy, color);
             case "volume" -> drawSpeakerIcon(g, cx, cy, color);
+            case "muted" -> { drawSpeakerIcon(g, cx, cy, MUTED); g.fill(cx - 5, cy - 5, cx + 5, cy - 4, DANGER); }
             case "close" -> g.centeredText(font, "×", cx, cy - 5, color);
             case "queue" -> g.centeredText(font, "☰", cx, cy - 4, color);
             default -> {}
@@ -421,14 +422,14 @@ public final class SoundboardScreen extends Screen {
         // Now playing block
         int thumbX = bx + 8;
         g.fill(thumbX, cy, thumbX + 24, cy + 24, CARD); g.outline(thumbX, cy, 24, 24, BORDER_STRONG);
-        boolean hasCurrent = currentId != null && SoundRegistry.getSound(currentId) != null;
-        boolean paused = hasCurrent && SoundPlayer.getInstance().isPaused(currentId);
-        boolean playing = hasCurrent && SoundPlayer.getInstance().isPlaying(currentId) && !paused;
+        boolean hasCurrent = PlaybackManager.hasCurrent();
+        boolean paused = PlaybackManager.isPaused();
+        boolean playing = PlaybackManager.isPlaying();
         if (hasCurrent) {
             long t = System.currentTimeMillis();
             int[] hs = playing ? new int[]{3 + Math.abs((int) Math.round(3 * Math.sin(t / 200.0))), 8, 5 + Math.abs((int) Math.round(2 * Math.cos(t / 230.0)))} : new int[]{4, 8, 6};
             for (int i = 0; i < 3; i++) g.fill(thumbX + 7 + i * 4, cy + 12 - hs[i] / 2, thumbX + 9 + i * 4, cy + 12 + hs[i] / 2, BLUE);
-            SoundEntry cur = SoundRegistry.getSound(currentId);
+            SoundEntry cur = PlaybackManager.getCurrentEntry();
             int tx = thumbX + 30;
             g.text(font, clip(cur.name, 76), tx, cy + 2, TEXT);
             String src = cur.metadata != null && cur.metadata.platform != null ? cur.metadata.platform : "Local file";
@@ -447,10 +448,13 @@ public final class SoundboardScreen extends Screen {
         transportButton(g, tx0 + 56, cy, 32, playing ? "pause" : "play", mx, my, true, false);
         transportButton(g, tx0 + 92, cy, 24, "ff", mx, my, false, false);
         transportButton(g, tx0 + 120, cy, 24, "next", mx, my, false, false);
-        transportButton(g, tx0 + 148, cy, 24, "loop", mx, my, false, loopEnabled);
+        transportButton(g, tx0 + 148, cy, 24, "loop", mx, my, false, PlaybackManager.isLoopActive() || playbackOptionsOpen);
+        if (PlaybackManager.getLoopMode() == PlaybackManager.LoopMode.ONE) {
+            g.text(font, "1", tx0 + 165, cy + 14, BLUE);
+        }
         // Volume + stop
         int vx = bx + barW - 120;
-        transportButton(g, vx, cy, 24, "volume", mx, my, false, false);
+        transportButton(g, vx, cy, 24, SoundPlayer.getInstance().isMuted() ? "muted" : "volume", mx, my, false, SoundPlayer.getInstance().isMuted());
         volSliderX = vx + 28; volSliderW = 28;
         float prop = Math.max(0, Math.min(1, ConfigManager.get().masterVolume / 2f));
         g.fill(volSliderX, cy + 10, volSliderX + volSliderW, cy + 14, CARD); g.outline(volSliderX, cy + 10, volSliderW, 4, BORDER);
@@ -458,17 +462,17 @@ public final class SoundboardScreen extends Screen {
         int kx = volSliderX + (int) (volSliderW * prop);
         g.fill(kx - 2, cy + 7, kx + 3, cy + 17, TEXT); g.outline(kx - 2, cy + 7, 5, 10, BORDER_STRONG);
         transportButton(g, vx + 60, cy, 24, "stop", mx, my, false, false);
-        transportButton(g, vx + 88, cy, 24, "queue", mx, my, false, queueOpen);
+        transportButton(g, vx + 88, cy, 24, "queue", mx, my, false, PlaybackManager.isQueueOpen());
         // Seek bar
         int sy = by + 34;
-        double dur = hasCurrent ? SoundRegistry.getSound(currentId).duration : 0;
-        double pos = hasCurrent ? Math.min(dur, seekBase + SoundPlayer.getInstance().getPositionSeconds(currentId)) : 0;
+        double dur = PlaybackManager.getDurationSeconds();
+        double pos = PlaybackManager.getPositionSeconds();
         String elapsed = net.rimaki.rimakisb.sound.SourceMetadata.formatDuration(pos);
         String total = net.rimaki.rimakisb.sound.SourceMetadata.formatDuration(dur);
         g.text(font, elapsed, bx + 8, sy + 2, MUTED);
         seekTrackX = bx + 8 + font.width(elapsed) + 6;
         seekTrackW = (bx + barW - 8 - font.width(total) - 6) - seekTrackX;
-        float frac = dur > 0 ? (float) (pos / dur) : 0f;
+        float frac = dur > 0 ? (float) Math.max(0, Math.min(1, pos / dur)) : 0f;
         g.fill(seekTrackX, sy + 4, seekTrackX + seekTrackW, sy + 8, CARD); g.outline(seekTrackX, sy + 4, seekTrackW, 4, BORDER);
         g.fill(seekTrackX, sy + 4, seekTrackX + (int) (seekTrackW * frac), sy + 8, BLUE);
         int thumbX2 = seekTrackX + (int) (seekTrackW * frac);
@@ -476,34 +480,79 @@ public final class SoundboardScreen extends Screen {
         g.text(font, total, bx + barW - 8 - font.width(total), sy + 2, MUTED);
     }
 
+    private int playbackOptionsX() { return Math.min(inRight - 176, inX + 220); }
+    private int playbackOptionsY() { return Math.max(PANEL_Y + 4, playerY - 146); }
+
+    private void drawPlaybackOptions(GuiGraphicsExtractor g, int mx, int my) {
+        int ox = playbackOptionsX(), oy = playbackOptionsY(), ow = 176, oh = 142;
+        g.fill(ox, oy, ox + ow, oy + oh, PANEL);
+        g.outline(ox, oy, ow, oh, BORDER_STRONG);
+        g.text(font, "Playback", ox + 10, oy + 9, TEXT);
+
+        g.text(font, "LOOP", ox + 10, oy + 25, BLUE);
+        PlaybackManager.LoopMode[] loops = PlaybackManager.LoopMode.values();
+        String[] loopLabels = {"Off", "One", "All"};
+        for (int i = 0; i < loops.length; i++) {
+            int cx = ox + 10 + i * 53;
+            boolean active = PlaybackManager.getLoopMode() == loops[i];
+            boolean hov = inside(mx, my, cx, oy + 37, 49, 20);
+            g.fill(cx, oy + 37, cx + 49, oy + 57, active ? CARD : (hov ? HOVER : INPUT));
+            g.outline(cx, oy + 37, 49, 20, active ? BLUE : BORDER);
+            g.centeredText(font, loopLabels[i], cx + 24, oy + 43, active ? BLUE : TEXT);
+        }
+
+        g.text(font, "SPEED", ox + 10, oy + 63, BLUE);
+        String[] speedLabels = {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"};
+        for (int i = 0; i < PlaybackManager.SPEED_OPTIONS.length; i++) {
+            int row = i / 3, col = i % 3;
+            int cx = ox + 10 + col * 53, cy = oy + 75 + row * 23;
+            boolean active = Math.abs(PlaybackManager.getPlaybackSpeed() - PlaybackManager.SPEED_OPTIONS[i]) < 0.01f;
+            boolean hov = inside(mx, my, cx, cy, 49, 20);
+            g.fill(cx, cy, cx + 49, cy + 20, active ? CARD : (hov ? HOVER : INPUT));
+            g.outline(cx, cy, 49, 20, active ? BLUE : BORDER);
+            g.centeredText(font, speedLabels[i], cx + 24, cy + 6, active ? BLUE : TEXT);
+        }
+
+        boolean fade = PlaybackManager.isFadeOutOnStop();
+        int tx = ox + 10, ty = oy + 123;
+        g.fill(tx, ty, tx + 26, ty + 12, fade ? BLUE : INPUT);
+        g.outline(tx, ty, 26, 12, fade ? BLUE_HOVER : BORDER_STRONG);
+        int knobX = fade ? tx + 15 : tx + 2;
+        g.fill(knobX, ty + 2, knobX + 9, ty + 10, TEXT);
+        g.text(font, "Fade out on stop", tx + 32, ty + 2, TEXT);
+    }
+
     private int queueVisible() {
         return Math.max(1, (contentH() - 23 - 26) / 30 + 1);
     }
     private int queueStart() {
         int count = queueVisible();
-        if (playQueue.size() <= count) return 0;
-        int idx = currentId == null ? -1 : playQueue.indexOf(currentId);
+        List<String> queue = PlaybackManager.getQueue();
+        if (queue.size() <= count) return 0;
+        String curId = PlaybackManager.getCurrentId();
+        int idx = curId == null ? -1 : queue.indexOf(curId);
         if (idx < 0) return 0;
-        return Math.min(idx, playQueue.size() - count);
+        return Math.min(idx, queue.size() - count);
     }
 
     private void drawQueueDrawer(GuiGraphicsExtractor g, int mx, int my) {
         int dx = inRight - 172, dy = CONTENT_Y, dw = 172;
+        List<String> queue = PlaybackManager.getQueue();
         g.fill(dx, dy, dx + dw, dy + contentH(), INPUT);
         g.outline(dx, dy, dw, contentH(), BORDER);
-        g.text(font, "Queue (" + playQueue.size() + ")", dx + 7, dy + 7, TEXT);
-        if (!playQueue.isEmpty()) {
+        g.text(font, "Queue (" + queue.size() + ")", dx + 7, dy + 7, TEXT);
+        if (!queue.isEmpty()) {
             boolean hov = inside(mx, my, dx + dw - 29, dy + 5, 22, 12);
             g.text(font, "Clear", dx + dw - 29, dy + 7, hov ? DANGER : MUTED);
         }
-        if (playQueue.isEmpty()) {
+        if (queue.isEmpty()) {
             int mid = dy + contentH() / 2;
             g.centeredText(font, "Queue is empty", dx + dw / 2, mid - 12, TEXT);
             g.centeredText(font, "Right-click a sound and", dx + dw / 2, mid + 3, MUTED);
             g.centeredText(font, "choose Add to queue.", dx + dw / 2, mid + 14, MUTED);
         } else {
             int start = queueStart();
-            for (int i = start; i < Math.min(playQueue.size(), start + queueVisible()); i++) {
+            for (int i = start; i < Math.min(queue.size(), start + queueVisible()); i++) {
                 if (i == queueDragIndex) continue;
                 drawQueueItem(g, i, dx + 7, dy + 23 + (i - start) * 30, dw - 14, mx, my);
             }
@@ -518,15 +567,16 @@ public final class SoundboardScreen extends Screen {
     }
 
     private String queueName(int i) {
-        if (i < 0 || i >= playQueue.size()) return "";
-        SoundEntry e = SoundRegistry.getSound(playQueue.get(i));
-        return e == null ? playQueue.get(i) : e.name;
+        List<String> queue = PlaybackManager.getQueue();
+        if (i < 0 || i >= queue.size()) return "";
+        SoundEntry e = SoundRegistry.getSound(queue.get(i));
+        return e == null ? queue.get(i) : e.name;
     }
 
     private void drawQueueItem(GuiGraphicsExtractor g, int i, int x, int y, int w, int mx, int my) {
-        String id = playQueue.get(i);
+        String id = PlaybackManager.getQueue().get(i);
         SoundEntry e = SoundRegistry.getSound(id);
-        boolean isCurrent = id.equals(currentId);
+        boolean isCurrent = id.equals(PlaybackManager.getCurrentId());
         boolean hov = inside(mx, my, x, y, w, 26);
         g.fill(x, y, x + w, y + 26, hov ? HOVER : CARD);
         g.outline(x, y, w, 26, isCurrent ? BLUE : BORDER);
@@ -537,8 +587,8 @@ public final class SoundboardScreen extends Screen {
         String dur = e == null ? "" : net.rimaki.rimakisb.sound.SourceMetadata.formatDuration(e.duration);
         if (!dur.isEmpty()) g.text(font, dur, x + w - 6 - font.width(dur), y + 4, MUTED);
         if (isCurrent && e != null && e.duration > 0) {
-            double pos = Math.min(e.duration, seekBase + SoundPlayer.getInstance().getPositionSeconds(id));
-            float frac = (float) (pos / e.duration);
+            double pos = PlaybackManager.getPositionSeconds();
+            float frac = (float) Math.max(0, Math.min(1, pos / e.duration));
             g.fill(x + 20, y + 20, x + w - 8, y + 22, BORDER);
             g.fill(x + 20, y + 20, x + 20 + (int) ((w - 28) * frac), y + 22, BLUE);
         }
@@ -548,7 +598,7 @@ public final class SoundboardScreen extends Screen {
         List<String> labels = new ArrayList<>();
         labels.add("Play");
         labels.add("Edit sound");
-        labels.add(playQueue.contains(contextEntry.id) ? "Remove from queue" : "Add to queue");
+        labels.add(PlaybackManager.isInQueue(contextEntry.id) ? "Remove from queue" : "Add to queue");
         labels.add("Sound filters  ›");
         labels.add(HotkeyRegistry.getHotkey(contextEntry.id) < 0 ? "Set hotkey"
             : "Hotkey · " + InputConstants.Type.KEYSYM.getOrCreate(HotkeyRegistry.getHotkey(contextEntry.id)).getDisplayName().getString());
@@ -685,93 +735,6 @@ public final class SoundboardScreen extends Screen {
         g.fill(sx + Math.round(sw * Math.max(0, Math.min(2, value)) / 2f) - 2, y + 4, sx + Math.round(sw * Math.max(0, Math.min(2, value)) / 2f) + 2, y + 15, TEXT);
         g.text(font, Math.round(value * 100) + "%", sx + sw + 7, y + 4, MUTED);
     }
-    private void playEntry(String id) {
-        if (id == null) return;
-        SoundPlayer player = SoundPlayer.getInstance();
-        if (id.equals(currentId) && player.isPaused(id)) { player.setPaused(id, false); currentWasPlaying = true; return; }
-        if (currentId != null && !currentId.equals(id)) player.stop(currentId);
-        currentId = id; seekBase = 0;
-        SoundRegistry.playSound(id);
-        currentWasPlaying = player.isPlaying(id);
-    }
-
-    private void togglePlayPause() {
-        if (currentId == null) return;
-        SoundPlayer player = SoundPlayer.getInstance();
-        if (player.isPaused(currentId)) { player.setPaused(currentId, false); currentWasPlaying = true; }
-        else if (player.isPlaying(currentId)) player.setPaused(currentId, true);
-        else { seekBase = 0; SoundRegistry.playSound(currentId); currentWasPlaying = player.isPlaying(currentId); }
-    }
-
-    private void stopCurrent() {
-        if (currentId != null) SoundPlayer.getInstance().stop(currentId);
-        currentId = null; seekBase = 0; currentWasPlaying = false;
-    }
-
-    private void nextTrack() {
-        if (!playQueue.isEmpty()) {
-            int idx = currentId == null ? -1 : playQueue.indexOf(currentId);
-            if (idx + 1 < playQueue.size()) { playEntry(playQueue.get(idx + 1)); return; }
-            if (idx >= 0 && loopEnabled) { playEntry(playQueue.get(0)); return; }
-            if (idx < 0) { playEntry(playQueue.get(0)); return; }
-            return;
-        }
-        List<SoundEntry> list = sounds();
-        if (list.isEmpty()) return;
-        int idx = -1;
-        for (int i = 0; i < list.size(); i++) if (list.get(i).id.equals(currentId)) idx = i;
-        if (idx + 1 < list.size()) playEntry(list.get(idx + 1).id);
-        else if (idx >= 0 && loopEnabled) playEntry(list.get(0).id);
-    }
-
-    private void prevTrack() {
-        List<String> source = !playQueue.isEmpty() ? playQueue : null;
-        if (source != null) {
-            int idx = currentId == null ? -1 : source.indexOf(currentId);
-            if (idx > 0) playEntry(source.get(idx - 1));
-            else if (idx == 0) { seekBase = 0; SoundPlayer.getInstance().stop(currentId); SoundRegistry.playSound(currentId); currentWasPlaying = SoundPlayer.getInstance().isPlaying(currentId); }
-            return;
-        }
-        List<SoundEntry> list = sounds();
-        int idx = -1;
-        for (int i = 0; i < list.size(); i++) if (list.get(i).id.equals(currentId)) idx = i;
-        if (idx > 0) playEntry(list.get(idx - 1).id);
-        else if (idx == 0 && currentId != null) { seekBase = 0; SoundPlayer.getInstance().stop(currentId); SoundRegistry.playSound(currentId); currentWasPlaying = SoundPlayer.getInstance().isPlaying(currentId); }
-    }
-
-    private void onTrackEnded() {
-        if (loopEnabled && currentId != null) {
-            seekBase = 0; SoundRegistry.playSound(currentId);
-            currentWasPlaying = SoundPlayer.getInstance().isPlaying(currentId);
-            return;
-        }
-        int idx = currentId == null ? -1 : playQueue.indexOf(currentId);
-        if (idx >= 0 && idx + 1 < playQueue.size()) playEntry(playQueue.get(idx + 1));
-    }
-
-    private void seekToFraction(double frac) {
-        if (currentId == null) return;
-        SoundEntry e = SoundRegistry.getSound(currentId);
-        if (e == null || e.duration <= 0) return;
-        SoundPlayer player = SoundPlayer.getInstance();
-        boolean wasPaused = player.isPaused(currentId);
-        player.stop(currentId);
-        double target = Math.max(0, Math.min(1, frac)) * e.duration;
-        seekBase = (float) target;
-        SoundRegistry.playSoundFrom(currentId, target);
-        currentWasPlaying = player.isPlaying(currentId);
-        if (wasPaused) player.setPaused(currentId, true);
-    }
-
-    private void seekBy(double deltaSeconds) {
-        if (currentId == null) return;
-        SoundEntry e = SoundRegistry.getSound(currentId);
-        if (e == null || e.duration <= 0) return;
-        double pos = seekBase + SoundPlayer.getInstance().getPositionSeconds(currentId);
-        double target = Math.max(0, Math.min(e.duration, pos + deltaSeconds));
-        seekToFraction(e.duration > 0 ? target / e.duration : 0);
-    }
-
     private void setMasterFromSlider(double designMx, int sx, int sw) {
         float v = (float) Math.max(0, Math.min(2, (designMx - sx) / (double) Math.max(1, sw) * 2));
         ConfigManager.get().masterVolume = v;
@@ -816,8 +779,8 @@ public final class SoundboardScreen extends Screen {
         try {
             Files.deleteIfExists(e.file);
             Files.deleteIfExists(e.file.resolveSibling(e.file.getFileName() + ".json"));
-            playQueue.removeIf(id -> id.equals(e.id));
-            if (e.id.equals(currentId)) stopCurrent();
+            PlaybackManager.removeFromQueue(e.id);
+            if (e.id.equals(PlaybackManager.getCurrentId())) PlaybackManager.stopCurrent();
             SoundRegistry.reloadAsync();
         } catch (Exception ex) {
             net.rimaki.rimakisb.RimakiSB.LOGGER.warn("Could not remove sound {}", e.file, ex);
@@ -913,12 +876,30 @@ public final class SoundboardScreen extends Screen {
         if (search != null && !search.getValue().isBlank() && inside(mx, my, inX + searchW - 20, TOOLBAR_Y + 2, 18, 20)) { search.setValue(""); query = ""; scroll = 0; search.setFocused(true); return true; }
         if (inside(mx, my, inX + searchW + 8, TOOLBAR_Y, 24, 24)) { favoritesOnly = !favoritesOnly; scroll = 0; return true; }
         if (inside(mx, my, inX + searchW + 40, TOOLBAR_Y, 72, 24)) { Minecraft.getInstance().setScreenAndShow(new AddSoundScreen(this)); return true; }
+        if (playbackOptionsOpen && showPlayerBar() && b == 0) {
+            int ox = playbackOptionsX(), oy = playbackOptionsY();
+            if (inside(mx, my, ox, oy, 176, 142)) {
+                PlaybackManager.LoopMode[] loops = PlaybackManager.LoopMode.values();
+                for (int i = 0; i < loops.length; i++) {
+                    if (inside(mx, my, ox + 10 + i * 53, oy + 37, 49, 20)) { PlaybackManager.setLoopMode(loops[i]); return true; }
+                }
+                for (int i = 0; i < PlaybackManager.SPEED_OPTIONS.length; i++) {
+                    int row = i / 3, col = i % 3;
+                    if (inside(mx, my, ox + 10 + col * 53, oy + 75 + row * 23, 49, 20)) { PlaybackManager.setPlaybackSpeed(PlaybackManager.SPEED_OPTIONS[i]); return true; }
+                }
+                if (inside(mx, my, ox + 10, oy + 120, 156, 18)) { PlaybackManager.setFadeOutOnStop(!PlaybackManager.isFadeOutOnStop()); return true; }
+                return true;
+            }
+            int tx0 = inX + 120, cy = playerY + 6;
+            if (!inside(mx, my, tx0 + 148, cy, 24, 24)) playbackOptionsOpen = false;
+        }
         // Queue drawer
-        if (queueOpen) {
+        if (PlaybackManager.isQueueOpen()) {
             int dx = inRight - 172, dy = CONTENT_Y;
-            if (!playQueue.isEmpty() && inside(mx, my, dx + 172 - 29, dy + 5, 22, 12)) { playQueue.clear(); return true; }
+            List<String> queue = PlaybackManager.getQueue();
+            if (!queue.isEmpty() && inside(mx, my, dx + 172 - 29, dy + 5, 22, 12)) { PlaybackManager.clearQueue(); return true; }
             int start = queueStart();
-            for (int i = start; i < Math.min(playQueue.size(), start + queueVisible()); i++) {
+            for (int i = start; i < Math.min(queue.size(), start + queueVisible()); i++) {
                 int iy = dy + 23 + (i - start) * 30;
                 if (inside(mx, my, dx + 7, iy, 158, 26)) { queueDragIndex = i; queueDragFrom = i; queueDragMouseY = my; return true; }
             }
@@ -927,26 +908,28 @@ public final class SoundboardScreen extends Screen {
             int fy = footerY(), stopX = inRight - 56, reloadX = stopX - 8 - 52;
             if (inside(mx, my, reloadX, fy + 2, 52, 24)) { reloadSounds(); return true; }
             if (inside(mx, my, stopX, fy + 2, 56, 24)) {
-                SoundRegistry.stopAll(); stopCurrent(); currentWasPlaying = false;
+                PlaybackManager.stopAll();
                 ToastManager.showInfo("Stopped all sounds"); return true;
             }
-            if (inside(mx, my, reloadX - 8 - 62, fy + 2, 62, 24)) { queueOpen = !queueOpen; layout(); return true; }
+            if (inside(mx, my, reloadX - 8 - 62, fy + 2, 62, 24)) { PlaybackManager.toggleQueueOpen(); layout(); return true; }
             if (inside(mx, my, footerSliderX, fy + 6, footerSliderW, 16)) { volumeDragging = true; setMasterFromSlider(mx, footerSliderX, footerSliderW); return true; }
         }
         if (showPlayerBar()) {
             int bx = inX, by = playerY, cy = by + 6, tx0 = bx + 120, barW = inRight - inX;
-            if (inside(mx, my, tx0, cy, 24, 24)) { prevTrack(); return true; }
-            if (inside(mx, my, tx0 + 28, cy, 24, 24)) { seekBy(-10); return true; }
-            if (inside(mx, my, tx0 + 56, cy, 32, 24)) { togglePlayPause(); return true; }
-            if (inside(mx, my, tx0 + 92, cy, 24, 24)) { seekBy(10); return true; }
-            if (inside(mx, my, tx0 + 120, cy, 24, 24)) { nextTrack(); return true; }
-            if (inside(mx, my, tx0 + 148, cy, 24, 24)) { loopEnabled = !loopEnabled; return true; }
+            if (inside(mx, my, tx0, cy, 24, 24)) { PlaybackManager.prevTrack(sounds()); return true; }
+            if (inside(mx, my, tx0 + 28, cy, 24, 24)) { PlaybackManager.seekBy(-10); return true; }
+            if (inside(mx, my, tx0 + 56, cy, 32, 24)) { PlaybackManager.togglePlayPause(); return true; }
+            if (inside(mx, my, tx0 + 92, cy, 24, 24)) { PlaybackManager.seekBy(10); return true; }
+            if (inside(mx, my, tx0 + 120, cy, 24, 24)) { PlaybackManager.nextTrack(sounds()); return true; }
+            if (inside(mx, my, tx0 + 148, cy, 24, 24)) { playbackOptionsOpen = !playbackOptionsOpen; return true; }
+            int vx = bx + barW - 120;
+            if (inside(mx, my, vx, cy, 24, 24)) { SoundPlayer.getInstance().toggleMuted(); return true; }
             if (inside(mx, my, volSliderX, cy + 6, volSliderW, 14)) { playerVolDragging = true; setMasterFromSlider(mx, volSliderX, volSliderW); return true; }
-            if (inside(mx, my, bx + barW - 60, cy, 24, 24)) { stopCurrent(); return true; }
-            if (inside(mx, my, bx + barW - 32, cy, 24, 24)) { queueOpen = !queueOpen; layout(); return true; }
+            if (inside(mx, my, bx + barW - 60, cy, 24, 24)) { PlaybackManager.stopCurrent(); playbackOptionsOpen = false; return true; }
+            if (inside(mx, my, bx + barW - 32, cy, 24, 24)) { PlaybackManager.toggleQueueOpen(); layout(); return true; }
             if (inside(mx, my, seekTrackX, by + 34, Math.max(1, seekTrackW), 12)) {
                 seekDragging = true;
-                seekToFraction((mx - seekTrackX) / (double) Math.max(1, seekTrackW));
+                PlaybackManager.seekToFraction((mx - seekTrackX) / (double) Math.max(1, seekTrackW));
                 return true;
             }
         }
@@ -974,9 +957,9 @@ public final class SoundboardScreen extends Screen {
                 settings.favorite = !settings.favorite; ConfigManager.saveImmediate(); return true;
             }
             hotIndex = sounds().indexOf(picked);
-            if (picked.id.equals(currentId) && SoundPlayer.getInstance().isPlaying(picked.id) && !SoundPlayer.getInstance().isPaused(picked.id)) {
+            if (picked.id.equals(PlaybackManager.getCurrentId()) && SoundPlayer.getInstance().isPlaying(picked.id) && !SoundPlayer.getInstance().isPaused(picked.id)) {
                 SoundPlayer.getInstance().setPaused(picked.id, true);
-            } else playEntry(picked.id);
+            } else PlaybackManager.playEntry(picked.id);
             return true;
         }
         return super.mouseClicked(designEvent(e), doubleClick);
@@ -984,11 +967,11 @@ public final class SoundboardScreen extends Screen {
 
     private void onMenuItem(int idx) {
         switch (idx) {
-            case 0 -> { playEntry(contextEntry.id); contextEntry = null; }
+            case 0 -> { PlaybackManager.playEntry(contextEntry.id); contextEntry = null; }
             case 1 -> { Minecraft.getInstance().setScreenAndShow(new EditSoundScreen(this, contextEntry)); contextEntry = null; }
             case 2 -> {
-                if (playQueue.contains(contextEntry.id)) playQueue.remove(contextEntry.id);
-                else { playQueue.add(contextEntry.id); queueOpen = true; layout(); ToastManager.showInfo("Added to queue"); }
+                if (PlaybackManager.isInQueue(contextEntry.id)) PlaybackManager.removeFromQueue(contextEntry.id);
+                else { PlaybackManager.addToQueue(contextEntry.id); PlaybackManager.setQueueOpen(true); layout(); ToastManager.showInfo("Added to queue"); }
                 contextEntry = null;
             }
             case 3 -> filtersOpen = !filtersOpen;
@@ -1020,7 +1003,7 @@ public final class SoundboardScreen extends Screen {
         if (scrollbarDragging) { scrollFromScrollbar(my); return true; }
         if (volumeDragging) { setMasterFromSlider(mx, footerSliderX, footerSliderW); return true; }
         if (playerVolDragging) { setMasterFromSlider(mx, volSliderX, volSliderW); return true; }
-        if (seekDragging) { seekToFraction((mx - seekTrackX) / (double) Math.max(1, seekTrackW)); return true; }
+        if (seekDragging) { PlaybackManager.seekToFraction((mx - seekTrackX) / (double) Math.max(1, seekTrackW)); return true; }
         if (localOverrideDragging || voiceOverrideDragging) { setOverrideAt(mx, voiceOverrideDragging); return true; }
         if (queueDragIndex >= 0) { queueDragMouseY = my; return true; }
         return super.mouseDragged(designEvent(e), dragX, dragY);
@@ -1033,16 +1016,16 @@ public final class SoundboardScreen extends Screen {
         if (volumeDragging || playerVolDragging) ConfigManager.saveImmediate();
         volumeDragging = false; playerVolDragging = false; seekDragging = false;
         if (localOverrideDragging || voiceOverrideDragging) { localOverrideDragging = voiceOverrideDragging = false; ConfigManager.saveImmediate(); }
-        if (queueDragIndex >= 0 && queueOpen) {
+        if (queueDragIndex >= 0 && PlaybackManager.isQueueOpen()) {
             int from = queueDragIndex;
             int start = queueStart();
+            List<String> queue = PlaybackManager.getQueue();
             int target = start + (int) Math.round((my - (CONTENT_Y + 23)) / 30.0);
-            target = Math.max(0, Math.min(playQueue.size() - 1, target));
+            target = Math.max(0, Math.min(queue.size() - 1, target));
             if (target == from) {
-                if (from >= 0 && from < playQueue.size()) playEntry(playQueue.get(from));
-            } else if (from >= 0 && from < playQueue.size()) {
-                String id = playQueue.remove(from);
-                playQueue.add(target, id);
+                if (from >= 0 && from < queue.size()) PlaybackManager.playEntry(queue.get(from));
+            } else {
+                PlaybackManager.moveQueueItem(from, target);
             }
             queueDragIndex = -1; queueDragFrom = -1;
             return true;
@@ -1063,11 +1046,7 @@ public final class SoundboardScreen extends Screen {
 
     @Override public void tick() {
         super.tick();
-        if (currentId == null) return;
-        SoundPlayer player = SoundPlayer.getInstance();
-        if (player.isPaused(currentId)) { currentWasPlaying = false; return; }
-        if (player.isPlaying(currentId)) { currentWasPlaying = true; return; }
-        if (currentWasPlaying) { currentWasPlaying = false; onTrackEnded(); }
+        PlaybackManager.tick(sounds());
     }
 
     @Override public boolean keyPressed(KeyEvent e) {
@@ -1077,14 +1056,14 @@ public final class SoundboardScreen extends Screen {
             else capturedHotkey = e.key();
             return true;
         }
-        if (e.key() == 256 && (volumeDialog || infoDialog || confirmRemove || contextEntry != null)) {
-            volumeDialog = false; infoDialog = false; confirmRemove = false; contextEntry = null; filtersOpen = false; return true;
+        if (e.key() == 256 && (playbackOptionsOpen || volumeDialog || infoDialog || confirmRemove || contextEntry != null)) {
+            playbackOptionsOpen = false; volumeDialog = false; infoDialog = false; confirmRemove = false; contextEntry = null; filtersOpen = false; return true;
         }
-        if (e.key() == 32 && currentId != null && (search == null || !search.isFocused())) { togglePlayPause(); return true; }
+        if (e.key() == 32 && PlaybackManager.hasCurrent() && (search == null || !search.isFocused())) { PlaybackManager.togglePlayPause(); return true; }
         if (search == null || !search.isFocused()) HotkeyRegistry.checkHotkeys(e.key());
         if (e.key() == 264) { hotIndex = Math.min(sounds().size() - 1, hotIndex + columns); return true; }
         if (e.key() == 265) { hotIndex = Math.max(0, hotIndex - columns); return true; }
-        if (e.key() == 257 && hotIndex >= 0 && hotIndex < sounds().size()) { playEntry(sounds().get(hotIndex).id); return true; }
+        if (e.key() == 257 && hotIndex >= 0 && hotIndex < sounds().size()) { PlaybackManager.playEntry(sounds().get(hotIndex).id); return true; }
         return super.keyPressed(e);
     }
 

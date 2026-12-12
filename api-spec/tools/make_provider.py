@@ -28,6 +28,12 @@ def main(argv=None):
                         help="Provider folder to create/use (default: current folder)")
     parser.add_argument("--name", default="My Sounds",
                         help="Provider display name (default: 'My Sounds')")
+    parser.add_argument("--auth-type", choices=["none", "bearer", "api_key", "basic"], default="none",
+                        help="Optional authentication scheme for manifest.json (default: none)")
+    parser.add_argument("--auth-header", default="",
+                        help="Optional HTTP header name when --auth-type is set")
+    parser.add_argument("--auth-hint", default="",
+                        help="Optional in-game prompt hint when --auth-type is set")
     args = parser.parse_args(argv)
 
     provider = os.path.abspath(args.folder)
@@ -38,7 +44,7 @@ def main(argv=None):
     if load_manifest(provider):
         print(f"kept existing {os.path.relpath(paths['manifest'], provider)}")
     else:
-        save_manifest(provider, default_manifest(args.name))
+        save_manifest(provider, default_manifest(args.name, args.auth_type, args.auth_header, args.auth_hint))
         print(f"created {os.path.relpath(paths['manifest'], provider)}")
 
     if os.path.exists(paths["catalog"]):

@@ -59,11 +59,35 @@ public final class SourceRegistry {
 
     /** Registers a hosted RimakiSB provider whose manifest was verified by the caller. The host is used to recognise pasted links from this provider. */
     public static void addHostedProvider(String id, String name, String host, String providerUrl) {
+        addHostedProvider(id, name, host, providerUrl, null, null, null);
+    }
+
+    /** Registers a hosted RimakiSB provider with optional authentication settings. */
+    public static void addHostedProvider(String id, String name, String host, String providerUrl,
+                                         String authType, String authHeader, String authToken) {
         if (sources.containsKey(id)) return;
         SourceInfo source = new SourceInfo(id, name, host, true, false);
         source.providerUrl = providerUrl;
+        source.authType = normalizeAuth(authType);
+        source.authHeader = authHeader == null ? "" : authHeader.trim();
+        source.authToken = authToken == null ? "" : authToken.trim();
         sources.put(id, source);
         save();
+    }
+
+    /** Updates authentication settings on an existing hosted provider. */
+    public static void updateHostedProviderAuth(String id, String authType, String authHeader, String authToken) {
+        SourceInfo source = sources.get(id);
+        if (source == null || source.builtIn) return;
+        source.authType = normalizeAuth(authType);
+        source.authHeader = authHeader == null ? "" : authHeader.trim();
+        source.authToken = authToken == null ? "" : authToken.trim();
+        save();
+    }
+
+    private static String normalizeAuth(String authType) {
+        if (authType == null || authType.isBlank()) return "none";
+        return authType.trim().toLowerCase(Locale.ROOT);
     }
 
     public static void removeCustomSource(String id) {
@@ -113,6 +137,12 @@ public final class SourceRegistry {
         public String customArgs;
         /** Verified base URL of a hosted RimakiSB sound provider (null for plain custom sources). */
         public String providerUrl;
+        /** Optional provider auth mode: "none", "bearer", "api_key", or "basic". */
+        public String authType;
+        /** Optional custom header name (e.g. "X-API-Key" or "Authorization"). */
+        public String authHeader;
+        /** Optional API token, key, or user:pass credential (never logged). */
+        public String authToken;
 
         public SourceInfo() {}
 

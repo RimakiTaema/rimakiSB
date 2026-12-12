@@ -114,6 +114,10 @@ public final class SoundRegistry {
     public static short[] getPcm(String id) { return decodedPcm.get(id); }
 
     public static void playSound(String id) {
+        playSound(id, 1.0);
+    }
+
+    public static void playSound(String id, double speed) {
         SoundEntry entry = sounds.get(id);
         short[] pcm = decodedPcm.get(id);
         if (entry == null || pcm == null) return;
@@ -121,6 +125,7 @@ public final class SoundRegistry {
         // Apply a private PCM copy so effects belong only to this sound and never leak to another play.
         net.rimaki.rimakisb.config.SoundSettings settings = ConfigManager.get().getOrCreateSoundSettings(id);
         pcm = AudioFilters.apply(pcm, settings);
+        pcm = AudioFilters.resampleSpeed(pcm, speed);
 
         // Local playback: create a fresh ring buffer per play
         RingBuffer localRb = new RingBuffer(pcm.length + 960);
@@ -134,6 +139,11 @@ public final class SoundRegistry {
 
     /** Restarts local playback of a sound from an offset (seconds) into its decoded PCM. */
     public static void playSoundFrom(String id, double offsetSeconds) {
+        playSoundFrom(id, offsetSeconds, 1.0);
+    }
+
+    /** Restarts local playback of a sound from an offset (seconds) at the requested playback speed. */
+    public static void playSoundFrom(String id, double offsetSeconds, double speed) {
         SoundEntry entry = sounds.get(id);
         short[] pcm = decodedPcm.get(id);
         if (entry == null || pcm == null) return;
@@ -142,6 +152,7 @@ public final class SoundRegistry {
         net.rimaki.rimakisb.config.SoundSettings settings = ConfigManager.get().getOrCreateSoundSettings(id);
         short[] slice = java.util.Arrays.copyOfRange(pcm, offset, pcm.length);
         slice = AudioFilters.apply(slice, settings);
+        slice = AudioFilters.resampleSpeed(slice, speed);
         RingBuffer localRb = new RingBuffer(slice.length + 960);
         localRb.write(slice, 0, slice.length);
         localRb.markEndOfStream();

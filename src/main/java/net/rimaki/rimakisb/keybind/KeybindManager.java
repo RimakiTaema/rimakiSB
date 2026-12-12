@@ -18,6 +18,34 @@ public final class KeybindManager {
         CATEGORY
     ));
 
+    public static final KeyMapping PLAY_PAUSE = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+        "key.rimakisb.play_pause",
+        InputConstants.Type.KEYSYM,
+        InputConstants.UNKNOWN.getValue(),
+        CATEGORY
+    ));
+
+    public static final KeyMapping STOP_CURRENT = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+        "key.rimakisb.stop",
+        InputConstants.Type.KEYSYM,
+        InputConstants.UNKNOWN.getValue(),
+        CATEGORY
+    ));
+
+    public static final KeyMapping NEXT_SOUND = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+        "key.rimakisb.next",
+        InputConstants.Type.KEYSYM,
+        InputConstants.UNKNOWN.getValue(),
+        CATEGORY
+    ));
+
+    public static final KeyMapping PREV_SOUND = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+        "key.rimakisb.prev",
+        InputConstants.Type.KEYSYM,
+        InputConstants.UNKNOWN.getValue(),
+        CATEGORY
+    ));
+
     private KeybindManager() {}
 
     public static void init() {
@@ -33,5 +61,21 @@ public final class KeybindManager {
 
     public static boolean wasPressed() {
         return OPEN_SOUNDBOARD.consumeClick();
+    }
+
+    public static boolean wasPlayPausePressed() {
+        return PLAY_PAUSE.consumeClick();
+    }
+
+    public static boolean wasStopPressed() {
+        return STOP_CURRENT.consumeClick();
+    }
+
+    public static boolean wasNextPressed() {
+        return NEXT_SOUND.consumeClick();
+    }
+
+    public static boolean wasPrevPressed() {
+        return PREV_SOUND.consumeClick();
     }
 }

@@ -48,6 +48,12 @@ public final class RimakiConfig {
     @SerializedName("tour_completed")
     public boolean tourCompleted = false;
 
+    @SerializedName("show_hud_player")
+    public boolean showHudPlayer = true;
+
+    @SerializedName("fade_out_on_stop")
+    public boolean fadeOutOnStop = false;
+
     @SerializedName("main_keybind")
     public int mainKeybind = 48; // GLFW_KEY_B
 

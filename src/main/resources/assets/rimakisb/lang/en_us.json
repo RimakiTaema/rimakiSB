@@ -80,5 +80,9 @@
   "rimakisb.downloader.error.private": "Video is private or deleted",
   "rimakisb.downloader.error.ffmpeg_failed": "ffmpeg conversion failed: %s",
   "key.rimakisb.open": "Open Soundboard",
+  "key.rimakisb.play_pause": "Play / Pause Sound",
+  "key.rimakisb.stop": "Stop Current Sound",
+  "key.rimakisb.next": "Next Sound",
+  "key.rimakisb.prev": "Previous Sound",
   "key.categories.rimakisb": "RimakiSB"
 }

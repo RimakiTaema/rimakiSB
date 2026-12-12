@@ -77,11 +77,17 @@ public final class AudioPreviewer {
                 if (request.isCancelled()) return null;
                 tempDir = Files.createTempDirectory("rimakisb_preview_");
                 Path output = tempDir.resolve("preview.%(ext)s");
-                List<String> args = List.of(
+                List<String> args = new java.util.ArrayList<>(List.of(
                     YtDlpResolver.resolveYtDlpPath(), "--newline", "--no-playlist", "--no-warnings",
                     "--download-sections", "*0-8", "--force-keyframes-at-cuts", "-f", "bestaudio",
-                    "-x", "--audio-format", "wav", "--audio-quality", "5", "-o", output.toString(), "--", url
-                );
+                    "-x", "--audio-format", "wav", "--audio-quality", "5"
+                ));
+                ProviderClient.ProviderAuth providerAuth = ProviderClient.findAuthForUrl(url);
+                if (providerAuth != null && providerAuth.isConfigured()) {
+                    args.add("--add-header");
+                    args.add(providerAuth.effectiveHeaderName() + ":" + providerAuth.effectiveHeaderValue());
+                }
+                args.add("-o"); args.add(output.toString()); args.add("--"); args.add(url);
                 ProcessBuilder builder = new ProcessBuilder(args);
                 builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
                 Process process = builder.start();

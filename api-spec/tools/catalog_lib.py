@@ -58,14 +58,25 @@ def save_manifest(provider_dir, manifest):
     save_json_atomic(provider_paths(provider_dir)["manifest"], manifest)
 
 
-def default_manifest(name):
-    return {
+def default_manifest(name, auth_type="none", auth_header="", auth_hint=""):
+    manifest = {
         "rimakisb": True,
         "provider": "rimakisb",
         "name": name,
-        "version": "1.0",
+        "version": "1.1" if auth_type and auth_type != "none" else "1.0",
         "sounds": "/rimakisb/sounds.json",
     }
+    if auth_type and auth_type != "none":
+        default_hdr = "X-API-Key" if auth_type == "api_key" else "Authorization"
+        auth = {
+            "required": True,
+            "type": auth_type,
+            "header": auth_header or default_hdr,
+        }
+        if auth_hint:
+            auth["hint"] = auth_hint
+        manifest["auth"] = auth
+    return manifest
 
 
 def load_catalog(provider_dir):

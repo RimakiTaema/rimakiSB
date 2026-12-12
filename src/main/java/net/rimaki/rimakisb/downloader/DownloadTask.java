@@ -168,6 +168,11 @@ public final class DownloadTask {
         args.add("--retries"); args.add("2");
         args.add("--fragment-retries"); args.add("2");
         args.add("--extractor-retries"); args.add("2");
+        ProviderClient.ProviderAuth providerAuth = ProviderClient.findAuthForUrl(url);
+        if (providerAuth != null && providerAuth.isConfigured()) {
+            args.add("--add-header");
+            args.add(providerAuth.effectiveHeaderName() + ":" + providerAuth.effectiveHeaderValue());
+        }
         args.add("-f"); args.add("bestaudio");
         if (afterPreview) {
             // The preview clip already covers 0-8s, so only the tail needs downloading.

@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class SoundPlayer {
     private static final int MIX_FRAMES = 480; // 10 ms at 48 kHz
     private static final int MAX_VOICES = 32;
+    private static final int FADE_SAMPLES = 4800; // 100 ms fade-out at 48 kHz
     private static volatile SoundPlayer instance;
 
     private final Object lock = new Object();
@@ -23,6 +24,7 @@ public final class SoundPlayer {
     private final AtomicBoolean outputErrorReported = new AtomicBoolean(false);
     private final Thread mixerThread;
     private volatile String lastError;
+    private volatile boolean muted;
     private long nextId;
 
     private SoundPlayer() {
@@ -82,11 +84,18 @@ public final class SoundPlayer {
                             voice.framesPlayed += count;
                         }
                         if (count == 0 && !voice.paused && voice.audio.isEndOfStream()) { it.remove(); continue; }
-                        float gain = ConfigManager.get().masterVolume * ConfigManager.get().localVolume * voice.volume;
+                        float gain = muted ? 0f : ConfigManager.get().masterVolume * ConfigManager.get().localVolume * voice.volume;
                         for (int i = 0; i < count; i++) {
-                            int sample = mix[i] + Math.round(voice.frame[i] * gain);
+                            float sampleGain = gain;
+                            if (voice.fadingOut) {
+                                if (voice.fadeRemainingSamples <= 0) { count = i; break; }
+                                sampleGain *= voice.fadeRemainingSamples / (float) FADE_SAMPLES;
+                                voice.fadeRemainingSamples--;
+                            }
+                            int sample = mix[i] + Math.round(voice.frame[i] * sampleGain);
                             mix[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample));
                         }
+                        if (voice.fadingOut && voice.fadeRemainingSamples <= 0) { it.remove(); }
                     }
                 }
                 for (int i = 0, p = 0; i < mix.length; i++) {
@@ -105,20 +114,20 @@ public final class SoundPlayer {
     }
 
     public boolean isPlaying(String soundId) {
-        synchronized (lock) { return voices.stream().anyMatch(v -> soundId.equals(v.soundId)); }
+        synchronized (lock) { return voices.stream().anyMatch(v -> soundId.equals(v.soundId) && !v.fadingOut); }
     }
 
     public void setPaused(String soundId, boolean paused) {
-        synchronized (lock) { for (Voice v : voices) if (soundId.equals(v.soundId)) v.paused = paused; }
+        synchronized (lock) { for (Voice v : voices) if (soundId.equals(v.soundId) && !v.fadingOut) v.paused = paused; }
     }
 
     public boolean isPaused(String soundId) {
-        synchronized (lock) { return voices.stream().anyMatch(v -> soundId.equals(v.soundId) && v.paused); }
+        synchronized (lock) { return voices.stream().anyMatch(v -> soundId.equals(v.soundId) && !v.fadingOut && v.paused); }
     }
 
     public double getPositionSeconds(String soundId) {
         synchronized (lock) {
-            for (Voice v : voices) if (soundId.equals(v.soundId)) return v.framesPlayed / 48000.0;
+            for (Voice v : voices) if (soundId.equals(v.soundId) && !v.fadingOut) return v.framesPlayed / 48000.0;
             return 0;
         }
     }
@@ -127,10 +136,37 @@ public final class SoundPlayer {
         synchronized (lock) { voices.removeIf(v -> soundId.equals(v.soundId)); }
     }
 
+    public void stopWithFade(String soundId) {
+        synchronized (lock) {
+            for (Voice v : voices) {
+                if (soundId.equals(v.soundId) && !v.fadingOut) {
+                    v.paused = false;
+                    v.fadingOut = true;
+                    v.fadeRemainingSamples = FADE_SAMPLES;
+                }
+            }
+        }
+    }
+
     public String getLastError() { return lastError; }
+
+    public boolean isMuted() { return muted; }
+    public void setMuted(boolean muted) { this.muted = muted; }
+    public boolean toggleMuted() { this.muted = !this.muted; return this.muted; }
 
     private void stopVoice(long id) { synchronized (lock) { voices.removeIf(v -> v.id == id); } }
     public void stopAll() { synchronized (lock) { voices.clear(); } }
+    public void stopAllWithFade() {
+        synchronized (lock) {
+            for (Voice v : voices) {
+                if (!v.fadingOut) {
+                    v.paused = false;
+                    v.fadingOut = true;
+                    v.fadeRemainingSamples = FADE_SAMPLES;
+                }
+            }
+        }
+    }
     public void setMasterVolume(float volume) { /* Read live from validated config in the mixer. */ }
     public void setSoundVolume(String soundId, float volume) {
         synchronized (lock) { for (Voice voice : voices) if (soundId.equals(voice.soundId)) voice.volume = Math.max(0f, Math.min(2f, volume)); }
@@ -149,6 +185,8 @@ public final class SoundPlayer {
         volatile float volume;
         volatile boolean paused;
         volatile long framesPlayed;
+        volatile boolean fadingOut;
+        volatile int fadeRemainingSamples;
         Voice(long id, String soundId, RingBuffer audio, float volume) {
             this.id = id; this.soundId = soundId; this.audio = audio; this.volume = volume;
         }

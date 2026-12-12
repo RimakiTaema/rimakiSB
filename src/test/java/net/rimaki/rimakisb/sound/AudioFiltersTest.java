@@ -31,4 +31,13 @@ class AudioFiltersTest {
         distortion.distortion = true;
         assertFalse(java.util.Arrays.equals(pcm, AudioFilters.apply(pcm, distortion)));
     }
+
+    @Test
+    void resampleSpeedScalesLengthAndPreservesIdentityAtOneX() {
+        short[] pcm = new short[1000];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (short) (i - 500);
+        assertSame(pcm, AudioFilters.resampleSpeed(pcm, 1.0));
+        assertEquals(500, AudioFilters.resampleSpeed(pcm, 2.0).length);
+        assertEquals(2000, AudioFilters.resampleSpeed(pcm, 0.5).length);
+    }
 }

@@ -43,6 +43,11 @@ public final class AudioFilters {
             data[i]=(short)Math.max(Short.MIN_VALUE,Math.min(Short.MAX_VALUE,Math.round(y)));
         }
     }
+    public static short[] resampleSpeed(short[] in, double ratio) {
+        if (in == null || in.length == 0 || Math.abs(ratio - 1.0) < 0.001) return in;
+        return resample(in, Math.max(0.25, Math.min(4.0, ratio)));
+    }
+
     private static short[] resample(short[] in,double ratio) {
         short[] out=new short[Math.max(1,(int)(in.length/ratio))];
         for(int i=0;i<out.length;i++){double p=i*ratio;int a=Math.min(in.length-1,(int)p),b=Math.min(in.length-1,a+1);double f=p-a;out[i]=(short)Math.round(in[a]*(1-f)+in[b]*f);}

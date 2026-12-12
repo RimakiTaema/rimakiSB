@@ -1,7 +1,5 @@
 package net.rimaki.rimakisb.config;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
@@ -9,16 +7,12 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.rimaki.rimakisb.downloader.ProviderClient;
 import net.rimaki.rimakisb.downloader.SourceRegistry;
 import net.rimaki.rimakisb.gui.ToastManager;
 import net.rimaki.rimakisb.gui.components.PixelFont;
 import net.rimaki.rimakisb.util.ThreadUtil;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -28,29 +22,23 @@ import java.util.concurrent.CompletableFuture;
  * Hosted RimakiSB sound provider management, shown from Settings > Library.
  *
  * <p>Adding a provider is gated on a live check: the pasted base URL must serve a
- * RimakiSB provider manifest, otherwise the source is rejected. A provider is any
- * HTTP(S) host that answers one of these paths with a RimakiSB manifest, e.g.
- * {@code GET <base>/rimakisb/manifest.json} returning
- * {@code {"rimakisb":true,"provider":"rimakisb","name":"My Sounds","version":"1.0"}}
- * (also tried: {@code /.well-known/rimakisb} and {@code /rimakisb.json}).
- * Only verified providers are registered, keyed by host so pasted links from
- * that host are recognised in Add Sound.</p>
+ * RimakiSB provider manifest, otherwise the source is rejected. Supports optional
+ * Bearer, API Key, or Basic authentication declared by the provider manifest or
+ * configured by the user.</p>
  */
 public final class SourceSettingsScreen extends Screen {
     private static final int PANEL = 0xF21E1E1E, CARD = 0xFF2D2D2D, HOVER = 0xFF3A3A3A, INPUT = 0xFF252525;
     private static final int BORDER = 0xFF333333, BORDER_STRONG = 0xFF3F3F3F;
     private static final int TEXT = 0xFFE0E0E0, MUTED = 0xFF9A9A9A, BLUE = 0xFF4A9EFF, ON_ACCENT = 0xFF0B1220;
-    private static final int DANGER = 0xFFF87171, GREEN = 0xFF4ADE80, DISABLED = 0xFF777777;
-    private static final HttpClient PROVIDER_HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-    private static final String[] MANIFEST_PATHS = {"/rimakisb/manifest.json", "/.well-known/rimakisb", "/rimakisb.json"};
+    private static final int DANGER = 0xFFF87171, GREEN = 0xFF4ADE80, GOLD = 0xFFFBBF24, DISABLED = 0xFF777777;
 
     private final Screen parent;
     private int panelX, panelY, panelW, panelH, scroll;
-    private EditBox urlField;
+    private EditBox urlField, tokenField;
     private String urlText = "";
+    private String tokenText = "";
+    private ProviderClient.AuthType authType = ProviderClient.AuthType.NONE;
+    private String discoveredHeader = "";
     private String selectedId;
     private boolean checking;
     private int checkGeneration;
@@ -75,14 +63,18 @@ public final class SourceSettingsScreen extends Screen {
 
     // Layout helpers (design units, panel-relative offsets converted to absolute design coords).
     private int gearX() { return panelX + panelW - 36; }
-    private int urlRowY() { return panelY + 42; }
+    private int urlRowY() { return panelY + 38; }
+    private int authRowY() { return panelY + 66; }
     private int addBtnX() { return panelX + panelW - 14 - 70 - 8 - 92; }
     private int removeBtnX() { return panelX + panelW - 14 - 70; }
     private int urlFieldW() { return addBtnX() - 8 - (panelX + 14); }
-    private int listTop() { return panelY + 98; }
+    private int authBtnW() { return 88; }
+    private int tokenFieldX() { return panelX + 14 + authBtnW() + 6; }
+    private int tokenFieldW() { return panelX + panelW - 14 - tokenFieldX(); }
+    private int listTop() { return panelY + 114; }
     private int footerTop() { return panelY + panelH - 24; }
-    private int builtinLabelY() { return footerTop() - 84; }
-    private int listBottom() { return builtinLabelY() - 8; }
+    private int builtinLabelY() { return footerTop() - 78; }
+    private int listBottom() { return builtinLabelY() - 6; }
     private List<SourceRegistry.SourceInfo> customSources() {
         List<SourceRegistry.SourceInfo> customs = new ArrayList<>();
         for (SourceRegistry.SourceInfo s : SourceRegistry.getAllSources()) if (!s.builtIn) customs.add(s);
@@ -100,15 +92,26 @@ public final class SourceSettingsScreen extends Screen {
         layoutScale();
         panelW = Math.max(440, availW - 40); panelH = Math.max(238, availH - 32);
         panelX = 20; panelY = 16;
-        urlField = new EditBox(font, panelX + 14, urlRowY(), urlFieldW(), 24, Component.literal("Provider URL"));
+        urlField = new EditBox(font, panelX + 14, urlRowY(), urlFieldW(), 22, Component.literal("Provider URL"));
         urlField.setMaxLength(300);
         urlField.setHint(Component.literal("https://sounds.example.com"));
         urlField.setValue(urlText);
         urlField.setResponder(v -> {
             urlText = v;
-            if (statusColor == DANGER) { statusText = ""; statusColor = MUTED; }
+            if (statusColor == DANGER || statusColor == GOLD) { statusText = ""; statusColor = MUTED; }
         });
         addRenderableWidget(urlField);
+
+        tokenField = new EditBox(font, tokenFieldX(), authRowY(), tokenFieldW(), 20, Component.literal("API Token / Key"));
+        tokenField.setMaxLength(512);
+        tokenField.setHint(Component.literal("Token / API key (optional; Basic uses user:pass)"));
+        tokenField.setValue(tokenText);
+        tokenField.setResponder(v -> {
+            tokenText = v;
+            if (authType == ProviderClient.AuthType.NONE && !v.isBlank()) authType = ProviderClient.AuthType.BEARER;
+            if (statusColor == DANGER || statusColor == GOLD) { statusText = ""; statusColor = MUTED; }
+        });
+        addRenderableWidget(tokenField);
     }
 
     @Override public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float partialTick) {
@@ -129,24 +132,27 @@ public final class SourceSettingsScreen extends Screen {
         g.centeredText(font, PixelFont.of("⚙"), gearX() + 12, panelY + 15, gearHover ? TEXT : MUTED);
 
         // Add-provider row: URL field + Add source + Remove.
-        drawButton(g, addBtnX(), urlRowY(), 92, 24, checking ? "Checking…" : "Add source", mx, my, true, !checking);
+        drawButton(g, addBtnX(), urlRowY(), 92, 22, checking ? "Checking…" : "Add source", mx, my, true, !checking);
         SourceRegistry.SourceInfo selected = selectedId == null ? null : SourceRegistry.getSource(selectedId);
         boolean canRemove = selected != null && !selected.builtIn;
-        drawButton(g, removeBtnX(), urlRowY(), 70, 24, "Remove", mx, my, false, canRemove);
+        drawButton(g, removeBtnX(), urlRowY(), 70, 22, "Remove", mx, my, false, canRemove);
+
+        // Auth row: Auth type cycle button + token field (rendered by widget).
+        drawButton(g, panelX + 14, authRowY(), authBtnW(), 20, "Auth: " + authType.displayName, mx, my, false, !checking);
 
         // Status line: checking bar (moving blue segment), error/success, or idle helper.
         if (checking) {
-            g.text(font, PixelFont.of("Checking provider…"), panelX + 14, panelY + 70, MUTED);
-            int bw = urlFieldW(), bx = panelX + 14, by = panelY + 82, segW = bw * 3 / 10;
+            g.text(font, PixelFont.of("Checking provider…"), panelX + 14, panelY + 90, MUTED);
+            int bw = urlFieldW(), bx = panelX + 14, by = panelY + 101, segW = bw * 3 / 10;
             g.fill(bx, by, bx + bw, by + 5, INPUT); g.outline(bx, by, bw, 5, BORDER);
             double phase = (System.currentTimeMillis() % 1800) / 1800.0, tri = phase < 0.5 ? phase * 2 : 2 - phase * 2;
             int fx = bx + (int) (tri * (bw - segW)); g.fill(fx, by, fx + segW, by + 5, BLUE);
         } else if (statusText.isBlank()) {
-            g.text(font, PixelFont.of("Only verified RimakiSB sound providers can be added."), panelX + 14, panelY + 72, MUTED);
+            g.text(font, PixelFont.of("Supports public & authenticated RimakiSB providers (Bearer / API Key / Basic)."), panelX + 14, panelY + 92, MUTED);
         } else {
-            g.text(font, PixelFont.of(font.plainSubstrByWidth(statusText, panelW - 28)), panelX + 14, panelY + 72, statusColor);
+            g.text(font, PixelFont.of(font.plainSubstrByWidth(statusText, panelW - 28)), panelX + 14, panelY + 92, statusColor);
         }
-        g.horizontalLine(panelX + 14, panelX + panelW - 14, panelY + 92, BORDER);
+        g.horizontalLine(panelX + 14, panelX + panelW - 14, panelY + 108, BORDER);
 
         drawCustomList(g, mx, my);
         drawBuiltins(g, mx, my);
@@ -185,10 +191,13 @@ public final class SourceSettingsScreen extends Screen {
                 g.text(font, PixelFont.of(font.plainSubstrByWidth(source.name, panelW - 150)), x + 8, y + 4, source.enabled ? TEXT : MUTED);
                 String sub = source.providerUrl != null && !source.providerUrl.isBlank() ? source.providerUrl : source.urlPattern;
                 g.text(font, PixelFont.of(font.plainSubstrByWidth(sub == null ? "" : sub, panelW - 150)), x + 8, y + 17, MUTED);
-                if (source.providerUrl != null && !source.providerUrl.isBlank())
-                    g.text(font, PixelFont.of("✓ RimakiSB provider"), x + w - 118, y + 9, GREEN);
-                else
-                    g.text(font, PixelFont.of("Custom"), x + w - 118, y + 9, BLUE);
+                if (source.providerUrl != null && !source.providerUrl.isBlank()) {
+                    ProviderClient.ProviderAuth auth = ProviderClient.authFromSource(source);
+                    String badge = auth.isConfigured() ? "✓ " + auth.type().displayName + " Auth" : "✓ RimakiSB provider";
+                    g.text(font, PixelFont.of(badge), x + w - 134, y + 9, auth.isConfigured() ? GOLD : GREEN);
+                } else {
+                    g.text(font, PixelFont.of("Custom"), x + w - 134, y + 9, BLUE);
+                }
                 drawToggle(g, source.enabled, x + w - 30, y + 9);
             }
             y += 34;
@@ -235,8 +244,13 @@ public final class SourceSettingsScreen extends Screen {
         int mx = (int) designX(e.x()), my = (int) designY(e.y());
         if (e.button() == 0) {
             if (hit(mx, my, gearX(), panelY + 8, 24, 24)) { onClose(); return true; }
-            if (hit(mx, my, addBtnX(), urlRowY(), 92, 24)) { if (!checking) startProviderCheck(); return true; }
-            if (hit(mx, my, removeBtnX(), urlRowY(), 70, 24)) { removeSelected(); return true; }
+            if (hit(mx, my, addBtnX(), urlRowY(), 92, 22)) { if (!checking) startProviderCheck(); return true; }
+            if (hit(mx, my, removeBtnX(), urlRowY(), 70, 22)) { removeSelected(); return true; }
+            if (hit(mx, my, panelX + 14, authRowY(), authBtnW(), 20) && !checking) {
+                authType = authType.next();
+                discoveredHeader = "";
+                return true;
+            }
             int settingsW = font.width("Settings");
             if (hit(mx, my, panelX + panelW - 14 - settingsW, panelY + panelH - 19, settingsW, 12)) { onClose(); return true; }
 
@@ -246,7 +260,16 @@ public final class SourceSettingsScreen extends Screen {
                 if (y >= listTop() - 30 && y < listBottom()) {
                     int x = panelX + 14, w = panelW - 28;
                     if (hit(mx, my, x + w - 34, y + 6, 30, 18)) { SourceRegistry.setEnabled(source.id, !source.enabled); return true; }
-                    if (hit(mx, my, x, y, w, 30)) { selectedId = source.id; return true; }
+                    if (hit(mx, my, x, y, w, 30)) {
+                        selectedId = source.id;
+                        if (source.providerUrl != null && !source.providerUrl.isBlank()) {
+                            urlField.setValue(source.providerUrl);
+                            ProviderClient.ProviderAuth existingAuth = ProviderClient.authFromSource(source);
+                            authType = existingAuth.type();
+                            discoveredHeader = existingAuth.headerName();
+                        }
+                        return true;
+                    }
                 }
                 y += 34;
             }
@@ -273,40 +296,75 @@ public final class SourceSettingsScreen extends Screen {
     // ---- Hosted RimakiSB provider verification ----
 
     private void startProviderCheck() {
-        ParsedProvider parsed = parseProviderUrl(urlField.getValue());
+        ProviderClient.ParsedProvider parsed = ProviderClient.parseProviderUrl(urlField.getValue());
         if (parsed == null) {
             statusText = "Enter a valid provider URL, e.g. https://sounds.example.com";
             statusColor = DANGER;
             return;
         }
+        SourceRegistry.SourceInfo existing = null;
         for (SourceRegistry.SourceInfo s : SourceRegistry.getAllSources()) {
             if (parsed.host().equalsIgnoreCase(s.urlPattern) || parsed.baseUrl().equalsIgnoreCase(s.providerUrl)) {
-                statusText = "That provider is already added.";
-                statusColor = DANGER;
-                return;
+                existing = s;
+                break;
             }
         }
+        ProviderClient.AuthType effectiveType = authType == ProviderClient.AuthType.NONE && !tokenField.getValue().isBlank()
+            ? ProviderClient.AuthType.BEARER : authType;
+        ProviderClient.ProviderAuth auth = new ProviderClient.ProviderAuth(effectiveType, discoveredHeader, tokenField.getValue());
+        if (existing != null && !auth.isConfigured()) {
+            statusText = "That provider is already added (enter a token to update auth).";
+            statusColor = DANGER;
+            return;
+        }
+
+        final SourceRegistry.SourceInfo updateTarget = existing;
         checking = true;
         statusText = "Checking provider…";
         statusColor = MUTED;
         int generation = ++checkGeneration;
-        CompletableFuture.supplyAsync(() -> probeProvider(parsed.baseUrl()), ThreadUtil.downloaderExec())
+        CompletableFuture.supplyAsync(() -> ProviderClient.probeProvider(parsed.baseUrl(), auth), ThreadUtil.downloaderExec())
             .whenComplete((result, error) -> Minecraft.getInstance().execute(() -> {
                 if (generation != checkGeneration || !checking) return;
                 checking = false;
                 if (result != null && result.ok()) {
+                    String hdr = result.authHeader() == null || result.authHeader().isBlank() ? discoveredHeader : result.authHeader();
+                    String wireType = auth.isConfigured() ? auth.type().wireName : result.authType().wireName;
+                    if (updateTarget != null) {
+                        SourceRegistry.updateHostedProviderAuth(updateTarget.id, wireType, hdr, auth.token());
+                        selectedId = updateTarget.id;
+                        tokenField.setValue("");
+                        statusText = "Updated credentials for \"" + updateTarget.name + "\".";
+                        statusColor = GREEN;
+                        ToastManager.showSuccess("Provider credentials updated");
+                        return;
+                    }
                     String displayName = result.name() == null || result.name().isBlank() ? parsed.host() : result.name();
                     String slug = parsed.host().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_").replaceAll("^_|_$", "");
                     if (slug.isBlank()) slug = "provider";
                     String id = slug;
                     for (int n = 2; SourceRegistry.getSource(id) != null; n++) id = slug + "_" + n;
-                    SourceRegistry.addHostedProvider(id, displayName, parsed.host(), parsed.baseUrl());
+                    SourceRegistry.addHostedProvider(id, displayName, parsed.host(), parsed.baseUrl(), wireType, hdr, auth.token());
                     selectedId = id;
                     scroll = 0;
                     urlField.setValue("");
+                    tokenField.setValue("");
+                    authType = ProviderClient.AuthType.NONE;
+                    discoveredHeader = "";
                     statusText = "Verified RimakiSB provider — added \"" + displayName + "\".";
                     statusColor = GREEN;
                     ToastManager.showSuccess("RimakiSB provider added");
+                } else if (result != null && result.status() == ProviderClient.ProbeStatus.AUTH_REQUIRED) {
+                    if (result.authType() != ProviderClient.AuthType.NONE) authType = result.authType();
+                    if (result.authHeader() != null) discoveredHeader = result.authHeader();
+                    statusText = result.message();
+                    statusColor = GOLD;
+                    if (tokenField != null) tokenField.setFocused(true);
+                    ToastManager.showInfo("Authentication required");
+                } else if (result != null && result.status() == ProviderClient.ProbeStatus.AUTH_FAILED) {
+                    statusText = result.message();
+                    statusColor = DANGER;
+                    ToastManager.showError("Authentication failed");
                 } else {
                     statusText = result != null && result.message() != null && !result.message().isBlank()
                             ? result.message() : "Couldn't reach that host — check the URL and your connection.";
@@ -314,72 +372,6 @@ public final class SourceSettingsScreen extends Screen {
                     ToastManager.showError("Not a RimakiSB provider");
                 }
             }));
-    }
-
-    private record ParsedProvider(String baseUrl, String host) {}
-    private record ProviderCheck(boolean ok, String name, String message) {}
-
-    private static ParsedProvider parseProviderUrl(String raw) {
-        if (raw == null) return null;
-        String candidate = raw.trim();
-        if (candidate.isBlank() || candidate.contains(" ") || candidate.contains("\t")) return null;
-        if (!candidate.contains("://")) candidate = "https://" + candidate;
-        try {
-            URI uri = new URI(candidate);
-            String scheme = uri.getScheme(), host = uri.getHost();
-            if (host == null || scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) return null;
-            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
-            String base = scheme.toLowerCase(Locale.ROOT) + "://" + uri.getAuthority() + path;
-            return new ParsedProvider(base, host.toLowerCase(Locale.ROOT));
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** Probes the provider manifest endpoints; ok only when a RimakiSB manifest marker is served. */
-    private static ProviderCheck probeProvider(String baseUrl) {
-        boolean reached = false;
-        for (String path : MANIFEST_PATHS) {
-            try {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                        .timeout(Duration.ofSeconds(4))
-                        .header("Accept", "application/json")
-                        .header("User-Agent", "RimakiSB/1.0 (provider check)")
-                        .GET().build();
-                HttpResponse<String> response = PROVIDER_HTTP.send(request, HttpResponse.BodyHandlers.ofString());
-                reached = true;
-                if (response.statusCode() == 200) {
-                    String name = manifestProviderName(response.body());
-                    if (name != null) return new ProviderCheck(true, name, "");
-                }
-            } catch (Exception ignored) {}
-        }
-        return reached
-                ? new ProviderCheck(false, null, "Not a RimakiSB sound provider — no RimakiSB manifest found at that URL.")
-                : new ProviderCheck(false, null, "Couldn't reach that host — check the URL and your connection.");
-    }
-
-    /** Returns the manifest's provider name ("" if anonymous) when the body is a RimakiSB manifest, else null. */
-    private static String manifestProviderName(String body) {
-        try {
-            JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
-            boolean marker = obj.has("rimakisb") && obj.get("rimakisb").isJsonPrimitive()
-                    && obj.getAsJsonPrimitive("rimakisb").isBoolean() && obj.getAsJsonPrimitive("rimakisb").getAsBoolean()
-                    || stringField(obj, "provider").equalsIgnoreCase("rimakisb")
-                    || stringField(obj, "type").equalsIgnoreCase("rimakisb-sound-provider")
-                    || stringField(obj, "app").equalsIgnoreCase("rimakisb");
-            if (!marker) return null;
-            String name = stringField(obj, "name").trim();
-            return name.length() > 48 ? name.substring(0, 48) : name;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String stringField(JsonObject obj, String key) {
-        return obj.has(key) && obj.get(key).isJsonPrimitive() && obj.getAsJsonPrimitive(key).isString()
-                ? obj.getAsJsonPrimitive(key).getAsString() : "";
     }
 
     private boolean hit(double x, double y, int rx, int ry, int w, int h) { return x >= rx && y >= ry && x < rx + w && y < ry + h; }
@@ -399,7 +391,8 @@ public final class SourceSettingsScreen extends Screen {
             statusColor = MUTED;
             return true;
         }
-        if (!checking && urlField != null && urlField.isFocused() && (e.key() == 257 || e.key() == 335)) {
+        boolean fieldFocused = (urlField != null && urlField.isFocused()) || (tokenField != null && tokenField.isFocused());
+        if (!checking && fieldFocused && (e.key() == 257 || e.key() == 335)) {
             startProviderCheck();
             return true;
         }

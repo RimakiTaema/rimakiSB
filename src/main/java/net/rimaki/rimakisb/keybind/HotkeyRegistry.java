@@ -2,6 +2,7 @@ package net.rimaki.rimakisb.keybind;
 
 import net.rimaki.rimakisb.config.ConfigManager;
 import net.rimaki.rimakisb.config.SoundSettings;
+import net.rimaki.rimakisb.sound.PlaybackManager;
 import net.rimaki.rimakisb.sound.SoundEntry;
 import net.rimaki.rimakisb.sound.SoundRegistry;
 import org.lwjgl.glfw.GLFW;
@@ -17,7 +18,7 @@ public final class HotkeyRegistry {
         for (SoundEntry entry : SoundRegistry.getAllSounds()) {
             SoundSettings settings = ConfigManager.get().getOrCreateSoundSettings(entry.id);
             if (settings.hotkey == keyCode) {
-                SoundRegistry.playSound(entry.id);
+                PlaybackManager.playFromHotkey(entry.id);
                 break;
             }
         }

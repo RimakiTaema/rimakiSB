@@ -1,0 +1,28 @@
+{
+  "sounds": [
+    {
+      "title": "New Follower Chime",
+      "uploader": "Stream Kit",
+      "duration": 2,
+      "url": "/files/follower-chime.wav"
+    },
+    {
+      "title": "Donation Fanfare",
+      "uploader": "Stream Kit",
+      "duration": 4,
+      "url": "/files/donation-fanfare.wav"
+    },
+    {
+      "title": "Raid Horn",
+      "uploader": "Stream Kit",
+      "duration": 3,
+      "url": "/files/raid-horn.wav"
+    },
+    {
+      "title": "Boss Phase Stinger",
+      "uploader": "Stream Kit",
+      "duration": 6,
+      "url": "/files/boss-stinger.wav"
+    }
+  ]
+}

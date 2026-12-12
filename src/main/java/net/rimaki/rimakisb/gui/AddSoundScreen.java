@@ -10,23 +10,15 @@ import net.minecraft.network.chat.Component;
 import net.rimaki.rimakisb.config.ConfigManager;
 import net.rimaki.rimakisb.downloader.DownloadTask;
 import net.rimaki.rimakisb.downloader.DownloaderManager;
+import net.rimaki.rimakisb.downloader.ProviderClient;
 import net.rimaki.rimakisb.downloader.YtDlpResolver;
 import net.rimaki.rimakisb.downloader.SourceRegistry;
 import net.rimaki.rimakisb.downloader.AudioPreviewer;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import net.rimaki.rimakisb.gui.components.SearchBar;
 import net.rimaki.rimakisb.gui.components.VoiceStatusIndicator;
 import net.rimaki.rimakisb.sound.SoundEntry;
 import net.rimaki.rimakisb.sound.SoundRegistry;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -70,8 +62,6 @@ public final class AddSoundScreen extends Screen {
     // Verified hosted RimakiSB provider catalog cache (loaded once per provider, then filtered locally).
     private String providerCatalogId;
     private List<RemoteResult> providerCatalog;
-    private static final HttpClient PROVIDER_HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NORMAL).build();
-    private static final String[] CATALOG_PATHS={"/rimakisb/sounds.json","/rimakisb/catalog.json","/rimakisb/sounds"};
     // Same convention as the main screen: forced effective 3x scale, panel expands into spare GUI space.
     private float uiScale = 1f, offX, offY;
     private int availW = 480, availH = 270;
@@ -149,10 +139,16 @@ public final class AddSoundScreen extends Screen {
             // Hosted RimakiSB provider: list its whole catalog immediately (no query needed), then filter locally as the user types.
             if(provider.id.equals(providerCatalogId)&&providerCatalog!=null){remoteResults=filterProviderSounds(providerCatalog,text);remoteSearching=false;return;}
             remoteSearching=true;
-            CompletableFuture.supplyAsync(()->fetchProviderSounds(provider.providerUrl),net.rimaki.rimakisb.util.ThreadUtil.downloaderExec())
+            ProviderClient.ProviderAuth auth = ProviderClient.authFromSource(provider);
+            CompletableFuture.supplyAsync(()->fetchProviderSounds(provider.providerUrl, auth),net.rimaki.rimakisb.util.ThreadUtil.downloaderExec())
                 .whenComplete((results,failure)->Minecraft.getInstance().execute(()->{
                     if(generation!=remoteSearchGeneration||state!=State.BROWSE)return;remoteSearching=false;
-                    if(failure!=null){remoteSearchError="Couldn't load sounds from "+provider.name+".";}
+                    if(failure!=null){
+                        Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                        remoteSearchError = (cause instanceof ProviderClient.AuthException)
+                            ? "Authentication failed for " + provider.name + " — update token in Settings > Sources."
+                            : "Couldn't load sounds from " + provider.name + ".";
+                    }
                     else{providerCatalog=results;providerCatalogId=provider.id;remoteResults=filterProviderSounds(results,query.trim());}
                 }));
             return;
@@ -349,68 +345,14 @@ public final class AddSoundScreen extends Screen {
         for(RemoteResult r:all)if(r.title().toLowerCase(Locale.ROOT).contains(needle)||(r.uploader()!=null&&r.uploader().toLowerCase(Locale.ROOT).contains(needle)))filtered.add(r);
         return filtered;
     }
-    /** Fetches a hosted RimakiSB provider's full sound catalog. Throws when no catalog endpoint answers. */
-    private static List<RemoteResult> fetchProviderSounds(String baseUrl){
-        for(String path:CATALOG_PATHS){
-            try{
-                HttpRequest request=HttpRequest.newBuilder(URI.create(baseUrl+path)).timeout(Duration.ofSeconds(6)).header("Accept","application/json").header("User-Agent","RimakiSB/1.0 (provider catalog)").GET().build();
-                HttpResponse<String> response=PROVIDER_HTTP.send(request,HttpResponse.BodyHandlers.ofString());
-                if(response.statusCode()==200){
-                    List<RemoteResult> sounds=parseProviderSounds(response.body(),baseUrl);
-                    if(sounds!=null)return sounds;
-                }
-            }catch(Exception ignored){}
+    /** Fetches a hosted RimakiSB provider's full sound catalog via ProviderClient. */
+    private static List<RemoteResult> fetchProviderSounds(String baseUrl, ProviderClient.ProviderAuth auth){
+        List<ProviderClient.CatalogItem> items = ProviderClient.fetchCatalog(baseUrl, auth);
+        List<RemoteResult> results = new ArrayList<>(items.size());
+        for(ProviderClient.CatalogItem item : items){
+            results.add(new RemoteResult(item.title(), item.uploader(), item.duration(), item.url(), item.thumbnail()));
         }
-        throw new IllegalStateException("Provider catalog not found at "+baseUrl);
-    }
-    /** Parses a provider catalog ({"sounds":[...]} or a bare array; relative urls resolve against the provider base). */
-    private static List<RemoteResult> parseProviderSounds(String body,String baseUrl){
-        try{
-            JsonElement root=JsonParser.parseString(body);
-            JsonArray array=null;
-            if(root.isJsonArray())array=root.getAsJsonArray();
-            else if(root.isJsonObject()){
-                JsonObject obj=root.getAsJsonObject();
-                if(obj.has("sounds")&&obj.get("sounds").isJsonArray())array=obj.getAsJsonArray("sounds");
-                else if(obj.has("results")&&obj.get("results").isJsonArray())array=obj.getAsJsonArray("results");
-            }
-            if(array==null)return null;
-            List<RemoteResult> sounds=new ArrayList<>();
-            for(JsonElement el:array){
-                if(!el.isJsonObject())continue;
-                JsonObject o=el.getAsJsonObject();
-                String title=jsonString(o,"title","name");
-                String soundUrl=jsonString(o,"url","direct","link","file","download");
-                if(title.isBlank()||soundUrl.isBlank())continue;
-                try{
-                    URI resolved=new URI(baseUrl).resolve(soundUrl.trim());
-                    String scheme=resolved.getScheme();
-                    if(!resolved.isAbsolute()||resolved.getHost()==null||scheme==null||!(scheme.equalsIgnoreCase("http")||scheme.equalsIgnoreCase("https")))continue;
-                    soundUrl=resolved.toString();
-                }catch(Exception ignored){continue;}
-                String uploader=jsonString(o,"uploader","author","artist","channel");
-                String thumb=jsonString(o,"thumbnail","thumb","image");
-                sounds.add(new RemoteResult(title,uploader,jsonDuration(o),soundUrl,thumb.isBlank()?null:thumb));
-            }
-            return sounds;
-        }catch(Exception e){return null;}
-    }
-    private static String jsonString(JsonObject o,String... keys){
-        for(String key:keys)if(o.has(key)&&o.get(key).isJsonPrimitive()&&o.getAsJsonPrimitive(key).isString()){String v=o.getAsJsonPrimitive(key).getAsString().trim();if(!v.isBlank())return v;}
-        return "";
-    }
-    private static double jsonDuration(JsonObject o){
-        if(!o.has("duration"))return 0;
-        try{
-            JsonElement v=o.get("duration");
-            if(v.isJsonPrimitive()&&v.getAsJsonPrimitive().isNumber())return v.getAsDouble();
-            if(v.isJsonPrimitive()&&v.getAsJsonPrimitive().isString()){
-                String s=v.getAsString().trim();
-                try{return Double.parseDouble(s);}catch(NumberFormatException ignored){}
-                double total=0;for(String part:s.split(":"))total=total*60+Double.parseDouble(part);return total;
-            }
-        }catch(Exception ignored){}
-        return 0;
+        return results;
     }
     private int queueRowLimit(){
         int limit=0;for(int i=1;queueRowTop()+(i-1)*26+24<=footerY()-2;i++)limit=i;
@@ -572,7 +514,8 @@ public final class AddSoundScreen extends Screen {
             String[] tabs={"Featured","Sounds","Songs","Favorites"};int x=px+12;for(String t:tabs){int w=t.equals("Featured")?54:t.equals("Favorites")?62:48;if(hit(mx,my,x,py+58,w,18)){tab=t;listScroll=0;searchRemote(query);return true;}x+=w+6;}
             if(hit(mx,my,px+pw-114,py+58,102,18)){browseOpen=true;return true;}
             if(hit(mx,my,px+12,py+86,pw-24,ph-98)){
-                if(!query.isBlank()&&!tab.equals("Favorites")&&!remoteResults.isEmpty()){
+                boolean onlineMode=!tab.equals("Favorites")&&(hostedProviderByName(browseSource)!=null||!query.isBlank());
+                if(onlineMode&&!remoteResults.isEmpty()){
                     int row=Math.max(0,(my-(py+86)+listScroll)/34);if(row<remoteResults.size()){RemoteResult r=remoteResults.get(row);if(mx>=px+pw-58){url=r.url();saveAs=r.title();preview=new Preview(r.title(),r.uploader(),r.duration(),null);state=State.LINK;Minecraft.getInstance().setScreenAndShow(this);}else{url=r.url();saveAs="";preview=new Preview(r.title(),r.uploader(),r.duration(),null);state=State.LINK;Minecraft.getInstance().setScreenAndShow(this);}return true;}
                 }else{int cols=browseCols(),cardW=(pw-24-(cols-1)*8)/cols;int col=Math.max(0,Math.min(cols-1,(mx-(px+12))/(cardW+8))),row=Math.max(0,(my-(py+86)+listScroll)/34),i=row*cols+col;List<SoundEntry> list=entries();if(i<list.size()){SoundRegistry.playSound(list.get(i).id);return true;}}
             }
@@ -616,7 +559,11 @@ public final class AddSoundScreen extends Screen {
         try {
             java.net.URI uri=java.net.URI.create(u);String scheme=uri.getScheme()==null?"":uri.getScheme().toLowerCase(Locale.ROOT);
             String h=uri.getHost()==null?"":uri.getHost().toLowerCase(Locale.ROOT);String path=uri.getPath()==null?"":uri.getPath().toLowerCase(Locale.ROOT);
-            if(!("http".equals(scheme)||"https".equals(scheme))||uri.getRawUserInfo()!=null||!isPublicHost(h))return "Unsupported source";
+            if(!("http".equals(scheme)||"https".equals(scheme))||uri.getRawUserInfo()!=null)return "Unsupported source";
+            for(SourceRegistry.SourceInfo source:SourceRegistry.getEnabledSources()){
+                if(!source.builtIn&&source.providerUrl!=null&&!source.providerUrl.isBlank()&&ProviderClient.originMatches(source.providerUrl,u))return source.name;
+            }
+            if(!isPublicHost(h))return "Unsupported source";
             if(domainIs(h,"youtube.com")||domainIs(h,"youtu.be"))return enabledBuiltin("youtube")?"YouTube":"Unsupported source";
             if(domainIs(h,"soundcloud.com"))return enabledBuiltin("soundcloud")?"SoundCloud":"Unsupported source";
             if(domainIs(h,"bandcamp.com"))return enabledBuiltin("bandcamp")?"Bandcamp":"Unsupported source";
@@ -701,7 +648,7 @@ public final class AddSoundScreen extends Screen {
         if(audioPreviewPlaying)SoundRegistry.stopLocalPreview();
         audioPreviewPlaying=false;previewButtonText="Preview";
     }
-    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){double dx=designX(x),dy=designY(y);if(state==State.BROWSE&&hit(dx,dy,px+8,py+83,pw-16,ph-95)){int count=!query.isBlank()&&!tab.equals("Favorites")?remoteResults.size():(entries().size()+browseCols()-1)/browseCols();int max=Math.max(0,count*34-(ph-100));listScroll=Math.max(0,Math.min(max,listScroll-(int)Math.signum(vertical)*20));return true;}return super.mouseScrolled(dx,dy,horizontal,vertical);}
+    @Override public boolean mouseScrolled(double x,double y,double horizontal,double vertical){double dx=designX(x),dy=designY(y);if(state==State.BROWSE&&hit(dx,dy,px+8,py+83,pw-16,ph-95)){boolean onlineMode=!tab.equals("Favorites")&&(hostedProviderByName(browseSource)!=null||!query.isBlank());int count=onlineMode?remoteResults.size():(entries().size()+browseCols()-1)/browseCols();int max=Math.max(0,count*34-(ph-100));listScroll=Math.max(0,Math.min(max,listScroll-(int)Math.signum(vertical)*20));return true;}return super.mouseScrolled(dx,dy,horizontal,vertical);}
     @Override public void tick(){super.tick();if(state==State.DOWNLOADING){DownloadTask t=activeTask!=null?activeTask:DownloaderManager.getCurrentTask();if(t==null)return;if("Complete".equals(t.status)){activeTask=t;state=State.SUCCESS;Minecraft.getInstance().execute(()->Minecraft.getInstance().setScreenAndShow(this));}else if("Failed".equals(t.status)){error=t.error==null?"The source could not be downloaded.":t.error;state=State.ERROR;Minecraft.getInstance().execute(()->Minecraft.getInstance().setScreenAndShow(this));}else if("Cancelled".equals(t.status)){Minecraft.getInstance().execute(()->{if(state==State.DOWNLOADING)backToBrowse();});}}}
     @Override public boolean keyPressed(KeyEvent e){if(state==State.BROWSE&&e.key()==256){onClose();return true;}if(state!=State.BROWSE&&e.key()==256){if(state==State.DOWNLOADING)DownloaderManager.cancel(activeTask);backToBrowse();return true;}return super.keyPressed(e);}
     @Override public void onClose(){cancelAudioPreview();Minecraft.getInstance().setScreenAndShow(parent);}
