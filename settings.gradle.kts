@@ -1,11 +1,17 @@
 pluginManagement {
-    repositories {
-        gradlePluginPortal()
-        maven { url = uri("https://maven.fabricmc.net/") }
-    }
-    plugins {
-        id("net.fabricmc.fabric-loom") version "1.17.17"
-    }
+	repositories {
+		maven {
+			name = "Fabric"
+			url = uri("https://maven.fabricmc.net/")
+		}
+		mavenCentral()
+		gradlePluginPortal()
+	}
+
+	plugins {
+		id("net.fabricmc.fabric-loom") version providers.gradleProperty("loom_version")
+	}
 }
 
-rootProject.name = "RimakiSoundBoard"
+// Should match your modid
+rootProject.name = "rimakisb-svc"
